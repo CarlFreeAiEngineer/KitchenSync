@@ -366,6 +366,18 @@ Action: run `released/kitchensync.exe --verbosity error A B`.
 
 Outcome: the process exits 0 with stdout exactly `sync complete\n` and empty stderr. The user files under both peers are exactly `keep.txt`: A's old state shows A had `gone.txt` and lost it. On both peers `state.txt` is now a single line starting with `#`, a tab, `2`, a tab, and `state.gz` holds the lines, including one for `keep.txt`.
 
+## S-30: A File Still Being Written Is Not Copied Half Done
+
+Setup:
+
+- `A/keep.txt` and `B/keep.txt` exist with bytes `keep\n` and modification time `2024-01-01_10-00-00_000000Z`.
+- First run `released/kitchensync.exe --verbosity error A B` and require it to exit 0, so both peers have state.
+- Create `A/movie.bin` with 32 MiB of bytes, then keep appending 4 KiB to it about every millisecond for the whole of the action below, the way a copy onto A that has not finished grows its file.
+
+Action: run `released/kitchensync.exe --verbosity error --parallel 1 A B`. Then stop appending, set `A/movie.bin`'s modification time to `2023-06-01_10-00-00_000000Z` (copy tools such as Finder restore the original's time when they finish), and run `released/kitchensync.exe --verbosity error A B` again.
+
+Outcome: the first run exits 2 with empty stderr, and stdout is exactly two lines: `skipped movie.bin to <B>: it changed while being copied; the next run will copy it`, where `<B>` is B as KitchenSync displays it (`file://` and its absolute path), then `sync complete with 1 failures`. After it, B has no `movie.bin`, no `.kitchensync/SWAP`, and nothing in BAK. The second run exits 0 with stdout exactly `sync complete\n` and empty stderr, and `B/movie.bin` then holds exactly A's finished bytes, with modification time `2023-06-01_10-00-00_000000Z`.
+
 # Properties
 
 ## P-01: Output Channels

@@ -144,20 +144,36 @@ fn fail(job: &CopyJob, phase: &str, e: &crate::transport::TransportError) {
     output::error(&format!("transfer failed for {} to {}: {}: {}", job.path, job.dst.url, phase, kind_name(e)));
 }
 
-/// Stream the source to `dst_path` on the destination transport.
-fn pump(src: &dyn Transport, src_path: &str, dst: &dyn Transport, dst_path: &str) -> std::result::Result<(), (&'static str, crate::transport::TransportError)> {
+/// Stream the source to `dst_path` on the destination transport, returning
+/// the number of bytes copied.
+fn pump(src: &dyn Transport, src_path: &str, dst: &dyn Transport, dst_path: &str) -> std::result::Result<u64, (&'static str, crate::transport::TransportError)> {
     let mut reader = src.open_read(src_path).map_err(|e| ("read_source", e))?;
     let mut writer = dst.open_write(dst_path).map_err(|e| ("write_swap_new", e))?;
     let mut buf = vec![0u8; BUF];
+    let mut copied = 0u64;
     loop {
         let n = reader.read(&mut buf).map_err(|e| ("read_source", e))?;
         if n == 0 {
             break;
         }
         writer.write_all(&buf[..n]).map_err(|e| ("write_swap_new", e))?;
+        copied += n as u64;
     }
     writer.close().map_err(|e| ("write_swap_new", e))?;
-    Ok(())
+    Ok(copied)
+}
+
+/// Whether the source still has the size and mod_time the walk decided on,
+/// and a transfer read exactly that many bytes. A file still being written
+/// (say, a copy onto the peer that has not finished) fails this.
+fn source_unchanged(job: &CopyJob, src: &dyn Transport, copied: Option<u64>) -> bool {
+    if copied.is_some_and(|n| n != job.byte_size.max(0) as u64) {
+        return false;
+    }
+    match src.stat(&job.path) {
+        Ok(e) => !e.is_dir && e.byte_size == job.byte_size && (system_to_micros(e.mod_time) - job.mod_time).abs() <= TOL,
+        Err(_) => false,
+    }
 }
 
 /// Copies staging in each (peer, directory). When the last one there is done,
@@ -321,12 +337,25 @@ fn swap_in(job: &CopyJob, src: &dyn Transport, dst: &dyn Transport, path: &str, 
     // 1. Transfer to SWAP new. A moved file skips this: it goes straight to
     //    the final path in step 3, so an interrupted run can never mistake
     //    it for a cut-short transfer and delete it.
+    let mut copied = None;
     if moving.is_none() {
-        if let Err((phase, e)) = pump(src, path, dst, new) {
-            fail(job, phase, &e);
-            cleanup();
-            return Outcome::Retry;
+        match pump(src, path, dst, new) {
+            Ok(n) => copied = Some(n),
+            Err((phase, e)) => {
+                fail(job, phase, &e);
+                cleanup();
+                return Outcome::Retry;
+            }
         }
+    }
+
+    // A source that changed since the walk listed it must not be sent
+    // anywhere half written: leave the destination alone and let the next
+    // run decide again (specs/sync.md, "File Copy").
+    if !source_unchanged(job, src, copied) {
+        output::error(&format!("skipped {} to {}: it changed while being copied; the next run will copy it", job.path, job.dst.url));
+        cleanup();
+        return Outcome::Skip;
     }
 
     // 2. Move any existing destination aside.

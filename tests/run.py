@@ -5,7 +5,7 @@
 # ///
 """End-to-end scenario test runner for KitchenSync.
 
-Implements scenarios S-01..S-29 from specs/SCENARIOS.md against the released
+Implements scenarios S-01..S-30 from specs/SCENARIOS.md against the released
 binary for the current platform. See specs/DEVELOPMENT.md for how that binary
 is built (code/build.py).
 
@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -185,7 +187,7 @@ def assert_result(
 
 
 # --------------------------------------------------------------------------
-# Scenarios (specs/SCENARIOS.md S-01..S-29)
+# Scenarios (specs/SCENARIOS.md S-01..S-30)
 # --------------------------------------------------------------------------
 
 
@@ -912,6 +914,50 @@ def s29(tmp: Path) -> None:
         expect("keep.txt\tf\t" in lines, f"{peer}: state.gz lacks keep.txt: {lines!r}")
 
 
+def s30(tmp: Path) -> None:
+    peer_a, peer_b = tmp / "A", tmp / "B"
+    when = "2024-01-01_10-00-00_000000Z"
+    for peer in (peer_a, peer_b):
+        write_file(peer / "keep.txt", b"keep\n", when)
+    first = run_ks(["--verbosity", "error", str(peer_a), str(peer_b)], tmp)
+    expect(first.returncode == 0, f"setup run failed: {first.stdout!r}")
+
+    movie = peer_a / "movie.bin"
+    write_file(movie, os.urandom(32 << 20))
+    stop = threading.Event()
+
+    def keep_writing() -> None:
+        with open(movie, "ab") as f:
+            while not stop.is_set():
+                f.write(os.urandom(4096))
+                f.flush()
+                time.sleep(0.001)
+
+    writer = threading.Thread(target=keep_writing)
+    writer.start()
+    try:
+        result = run_ks(["--verbosity", "error", "--parallel", "1", str(peer_a), str(peer_b)], tmp)
+    finally:
+        stop.set()
+        writer.join()
+    shown = peer_b.as_posix() if peer_b.as_posix().startswith("/") else "/" + peer_b.as_posix()
+    expected = (
+        f"skipped movie.bin to file://{shown}: it changed while being copied; the next run will copy it\n"
+        "sync complete with 1 failures\n"
+    )
+    assert_result(result, expected.encode(), expected_exit=2)
+    expect(not (peer_b / "movie.bin").exists(), "B received the half-written movie.bin")
+    expect(not (peer_b / ".kitchensync" / "SWAP").exists(), "B still has a SWAP folder")
+    expect(bak_contents(peer_b) == [], f"B's BAK is not empty: {bak_contents(peer_b)}")
+
+    finished = "2023-06-01_10-00-00_000000Z"
+    epoch = parse_spec_time(finished)
+    os.utime(movie, (epoch, epoch))
+    assert_result(run_ks(["--verbosity", "error", str(peer_a), str(peer_b)], tmp), b"sync complete\n")
+    check_file_bytes(peer_b / "movie.bin", movie.read_bytes())
+    check_mtime(peer_b / "movie.bin", finished)
+
+
 SCENARIOS: list[tuple[str, str, "callable"]] = [
     ("S-01", "Help With No Arguments", s01),
     ("S-02", "First Sync From Canon", s02),
@@ -942,6 +988,7 @@ SCENARIOS: list[tuple[str, str, "callable"]] = [
     ("S-27", "A Deletion Wins Over The Same Version, Even Right After A Sync", s27),
     ("S-28", "Syncing A Subfolder Uses And Updates The Root's History", s28),
     ("S-29", "An Older State Format Is Read And Upgraded", s29),
+    ("S-30", "A File Still Being Written Is Not Copied Half Done", s30),
 ]
 
 

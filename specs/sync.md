@@ -159,7 +159,7 @@ A subordinate peer's state is still read and written. On future runs (without `-
    - Global active-copy limit enforced (see concurrency.md)
 3. Wait for all enqueued file copies to complete
 4. Write each peer's state (see state.md, "Writing"; never in `--dry-run`), close its journal, delete expired `BAK/` folders and journals (see state.md, "BAK"; not in `--dry-run`), and disconnect
-5. Print the completion line and exit. If every copy succeeded and every displacement and state write succeeded, print exactly `sync complete` as one stdout line and exit 0. Otherwise print exactly `sync complete with N failures`, where N counts the copies given up on after `--retries-copy` tries plus the failed displacements and failed state writes, and exit 2.
+5. Print the completion line and exit. If every copy succeeded and every displacement and state write succeeded, print exactly `sync complete` as one stdout line and exit 0. Otherwise print exactly `sync complete with N failures`, where N counts the copies given up on after `--retries-copy` tries, the copies skipped because their source changed while being copied, the failed displacements and failed state writes, and exit 2.
 
 ## Operation Queue
 
@@ -182,6 +182,7 @@ If moving the existing destination to SWAP `old` fails, the original destination
 Each transfer is a `(src_peer, path, dst_peer, path)` pair. A transfer acquires one global copy slot before starting. At most `--parallel` transfers may hold copy slots at the same time across the whole run, regardless of peer scheme.
 
 1. **Transfer** to SWAP `new`: `<target-parent>/.kitchensync/SWAP/<encoded-basename>/new`
+   - **Check the source** - `stat` the source again. If it is no longer a file whose byte size equals the decision's and whose mod_time is within the 5-second tolerance of the decision's, or the transfer read a different number of bytes, the source changed while it was being copied: most often it is still being written, for example by a copy onto that peer that has not finished. Delete the SWAP staging, leave the destination untouched, log `skipped <relpath> to <dst-url>: it changed while being copied; the next run will copy it` at error level, and do not try the copy again this run. It counts toward the failure count in the completion line. A move (see "Moved Files") makes the same check before it moves anything. Without this check a half-written file would reach the other peers stamped with the time it was listed, which is often newer than the finished file's own mod_time (copy tools such as Finder, `cp -p` and `rsync -a` restore the original's), so on the next run the half-written copy would win.
 2. **If** the destination already has a file at the target path, rename it to SWAP `old`: `<target-parent>/.kitchensync/SWAP/<encoded-basename>/old`
 3. **Swap in** - rename SWAP `new` to the final path
 4. **Set mod_time** - set the destination file's modification time to the winning mod_time from the decision (not re-read from the source)
@@ -299,7 +300,7 @@ Every run that reaches the end prints exactly one completion line. When nothing 
 sync complete
 ```
 
-When some work failed - a copy given up on after `--retries-copy` tries, a displacement that could not be made, or a state file that could not be written - the line says how many:
+When some work failed - a copy given up on after `--retries-copy` tries, a copy skipped because its source changed while being copied, a displacement that could not be made, or a state file that could not be written - the line says how many:
 
 ```text
 sync complete with 2 failures
@@ -391,6 +392,7 @@ SFTP replacement behavior must be tested against a local SFTP fixture or fake tr
 - **Archive old failure** (cannot rename SWAP `old` to BAK after the replacement is in place) -> log error and leave SWAP `old` for later recovery
 - **Displacement failure** (cannot rename to BAK/) -> log error and skip the displacement (file remains in place); counts toward the failure count in the completion line
 - **SWAP staging failure** (cannot create staging directory or write staging file) -> treat as transfer failure
+- **Source changed while being copied** -> clean up staging, leave the destination untouched, log at error level, and skip the file for this run without retrying (see "File Copy"); counts toward the failure count in the completion line
 - **`set_mod_time` failure** (after a completed copy - file is already in place) -> log at error level; the copy is not undone. The destination peer's state line already records the winning mod_time, so the discrepancy will be detected and corrected on the next run
 - **State write failure** -> log error at error level and leave whatever state the peer already had; the next normal run repairs an interrupted replacement at startup (see state.md). Counts toward the failure count in the completion line
 
