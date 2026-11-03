@@ -4,6 +4,14 @@ KitchenSync is for people who keep the same files in more than one place: photos
 
 We wrote it in Rust because that is the most fashionable programming language right now. Some unintended bonuses: It is fast, tiny, unable to corrupt its own memory, and works the same on Windows, macOS, and Linux.
 
+## Project status
+
+Keep this section current: at the end of each work session, replace these three lines (don't append). If there is nothing left to do, say so and why, e.g. `none (finished)` or `none (parked: reason)`. `../misc/scripts/rundown.py` collects this section from every project.
+
+- Next step: none (stable tool; fix bugs as found)
+- Waiting on: nothing
+- Last action: 2026-10-26, skip a copy when the source file changed while copying
+
 ## A story you may recognize
 
 You have a folder of music files. It lives on a cloud drive, on your MacBook, and on the Windows PC in the other room.
