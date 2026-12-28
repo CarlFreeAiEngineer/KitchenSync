@@ -122,3 +122,7 @@ This syncs the local photos with one other peer that can be reached three ways. 
 ## For developers and other geeks
 
 Detailed behavior is defined in the documents under `specs/`. Start with `specs/DEVELOPMENT.md`, which explains how the project is laid out, built, and tested, and indexes the other specs.
+
+## Author
+
+KitchenSync is written by Carl Free, [CarlFreeAiEngineer](https://github.com/CarlFreeAiEngineer) on GitHub. Most of the commit history is under [freeideas](https://github.com/freeideas), which is my older account.
